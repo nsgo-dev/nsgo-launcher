@@ -31,7 +31,7 @@
 
 ## Run
 
-Requires Go 1.27.5 or later on macOS, Windows or Linux.
+Download a package for macOS, Windows or Linux from [Releases](https://github.com/nsgo-dev/nsgo-launcher/releases), or run the launcher with Go 1.27.5 or later:
 
 ```sh
 go run github.com/nsgo-dev/nsgo-launcher@latest

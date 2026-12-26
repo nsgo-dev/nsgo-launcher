@@ -31,7 +31,7 @@
 
 ## 运行
 
-需要 Go 1.27.5 或更高版本，支持 macOS、Windows 和 Linux。
+从 [Releases](https://github.com/nsgo-dev/nsgo-launcher/releases) 下载 macOS、Windows 或 Linux 安装包，或者用 Go 1.27.5 及以上版本直接运行：
 
 ```sh
 go run github.com/nsgo-dev/nsgo-launcher@latest
