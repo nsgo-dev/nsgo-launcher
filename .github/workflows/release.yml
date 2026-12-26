@@ -1,0 +1,251 @@
+name: Release
+
+# Pushing a version tag, vX.Y.Z or the prerelease vX.Y.Z-name.N, publishes that release, and nothing else does. The tag is public before these checks run, so run .github/scripts/release-meta.sh on the release commit first.
+#
+# The macOS packages are signed and notarized with the organization's Developer ID, and every package and the update manifest installed launchers read are signed with NSGO_UPDATES_KEY, the secret half of updates.key in nsgo.yaml. These are secrets of the organization, which GitHub's free plan gives to public repositories only.
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+# Named, bash also runs with pipefail.
+defaults:
+  run:
+    shell: bash
+
+# One release at a time, and never cancelled halfway through publishing.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Check the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The history, to find the tag's commit on main.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not on main."
+            exit 1
+          fi
+      - name: Check the version and extract its notes
+        id: meta
+        run: .github/scripts/release-meta.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md" >> "$GITHUB_OUTPUT"
+      - name: Check the signing secrets
+        env:
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY != '' }}
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY != '' }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD != '' }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 != '' }}
+          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID != '' }}
+          APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID != '' }}
+        run: |
+          status=0
+          for name in NSGO_UPDATES_KEY MACOS_SIGNING_IDENTITY MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD APPSTORE_API_KEY_P8 APPSTORE_API_KEY_ID APPSTORE_API_ISSUER_ID; do
+            if [ "${!name}" != true ]; then
+              echo "::error::$name is not available to this repository."
+              status=1
+            fi
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      # The tests compare files byte for byte with their fixtures.
+      - name: Keep line endings as committed
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # NSGo draws windowless canvas shaders through libEGL and aborts without it.
+      - name: Install Mesa's EGL
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri
+      - name: Check every target
+        if: runner.os == 'Linux'
+        run: go tool nsgo check
+      - name: Test
+        run: go tool nsgo test ./... -- -timeout=45m
+
+  build:
+    name: Build (${{ matrix.system }})
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - system: macos
+            os: macos-15
+            targets: macos_arm64,macos_x64
+          - system: linux
+            os: ubuntu-24.04
+            targets: linux_x64,linux_arm64
+          - system: windows
+            os: ubuntu-24.04
+            targets: windows_x64,windows_arm64
+    env:
+      TARGETS: ${{ matrix.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The AppImage runtimes, downloaded with retries, as nsgo build itself tries once.
+      - uses: nsgo-dev/setup-nsgo@c010c60bba98af2077f2115c47360cfff794c5c1 # v1.1.0
+        if: matrix.system == 'linux'
+        with:
+          version: go.mod
+          fetch: ${{ matrix.targets }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: ${{ runner.temp }}
+      - name: Import the macOS signing certificate
+        if: matrix.system == 'macos'
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -base64 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" > /dev/null
+          # shellcheck disable=SC2046 # one argument per keychain path
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | xargs)
+          if ! security find-identity -v -p codesigning "$keychain" | grep -qF "\"$MACOS_SIGNING_IDENTITY\""; then
+            echo "::error::MACOS_CERTIFICATE does not hold MACOS_SIGNING_IDENTITY."
+            exit 1
+          fi
+          (umask 077 && printf '%s' "$APPSTORE_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary-key.p8")
+      - name: Build the packages
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+          MACOS_SIGNING_IDENTITY: ${{ matrix.system == 'macos' && vars.MACOS_SIGNING_IDENTITY || '' }}
+          NSGO_NOTARY_KEY: ${{ matrix.system == 'macos' && format('{0}/notary-key.p8', runner.temp) || '' }}
+          NSGO_NOTARY_KEY_ID: ${{ matrix.system == 'macos' && secrets.APPSTORE_API_KEY_ID || '' }}
+          NSGO_NOTARY_ISSUER: ${{ matrix.system == 'macos' && secrets.APPSTORE_API_ISSUER_ID || '' }}
+        run: |
+          go tool nsgo build -open=false -version "$VERSION" -build-number "$BUILD" -target "$TARGETS" \
+            -output "$RUNNER_TEMP/dist" -release-notes "$RUNNER_TEMP/notes.md" \
+            ${MACOS_SIGNING_IDENTITY:+-sign "$MACOS_SIGNING_IDENTITY"} .
+      - name: Verify the macOS signatures and notarization
+        if: matrix.system == 'macos'
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: |
+          for target in ${TARGETS//,/ }; do
+            app=$(echo "$RUNNER_TEMP"/dist/*-"$target"/*.app)
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dvv "$app" 2>&1 | grep -F "Authority=$MACOS_SIGNING_IDENTITY"
+            dmg=$(echo "$RUNNER_TEMP"/dist/releases/*-"${target/_/-}".dmg)
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          done
+      # Each system's manifest lists only its own packages, so it takes the system's name until publish merges them. The Homebrew and winget manifests, in directories of their own, are not release files.
+      - name: Collect the packages
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          mkdir "$RUNNER_TEMP/packages"
+          find "$RUNNER_TEMP/dist/releases" -maxdepth 1 -type f -exec mv {} "$RUNNER_TEMP/packages/" \;
+          cd "$RUNNER_TEMP/packages"
+          mv nsgo-update.yaml "nsgo-update.$SYSTEM.yaml"
+          rm nsgo-update.yaml.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.system }}
+          path: ${{ runner.temp }}/packages
+          if-no-files-found: error
+          retention-days: 7
+          # The packages are compressed already.
+          compression-level: 0
+      - name: Remove the signing keys
+        if: always() && matrix.system == 'macos'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/certificate.p12"
+
+  publish:
+    name: Publish
+    needs: [meta, test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: Gather the packages of every system
+        env:
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: .github/scripts/release-gather.sh "$RUNNER_TEMP/artifacts" "$RUNNER_TEMP/dist"
+      - name: Verify the signed updates
+        env:
+          BUILD: ${{ needs.meta.outputs.build }}
+        run: go tool nsgo publish preflight updates -channel direct -installers -version "$VERSION" -build-number "$BUILD" -output "$RUNNER_TEMP/dist"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/release-body.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/artifacts/notes/notes.md" > "$RUNNER_TEMP/body.md"
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "NSGo Launcher $VERSION" --notes-file "$RUNNER_TEMP/body.md" "${prerelease[@]}" "$RUNNER_TEMP"/dist/releases/*

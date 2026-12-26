@@ -15,7 +15,8 @@ The desktop launcher for NSGo apps and games. Read [ARCHITECTURE.md](ARCHITECTUR
 
 - Use Conventional Commits.
 - Depend on the latest `main` commit of `nsgo` and `nsgo-game` while developing.
-- An explicit request to publish a named version covers the release commit, tag and pushes; preparing a release or editing documents does not.
+- Pushing a `vX.Y.Z` tag publishes that release, so create one only when the user asks to publish that version. The request covers the release commit, tag and pushes; preparing a release or editing documents does not.
+- A release commit, on `main` before its tag, sets `version` in `nsgo.yaml` and turns the changelog fragments into `CHANGELOG.md`; check it with `.github/scripts/release-meta.sh vX.Y.Z notes.md` before tagging.
 
 ## Verification
 
