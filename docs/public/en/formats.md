@@ -1,8 +1,7 @@
 ---
 title: Launcher File Formats
 description: Every file NSGo Launcher reads or writes, with its version and a working example.
-group: Tools & Workflow
-order: 110
+order: 2
 ---
 
 Every file here is YAML. A file without its version key, with a version newer than the launcher reads, or with a key the format does not define is refused, with an error naming the file, line and field. Saving writes one canonical form, so an unchanged file keeps its bytes; the first save of a hand-written file drops its comments. The tests load and save every example on this page.
