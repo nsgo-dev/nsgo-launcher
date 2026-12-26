@@ -1,4 +1,10 @@
-<h1 align="center">NSGo Launcher</h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/banner/en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset=".github/banner/en-light.webp">
+    <img src=".github/banner/en-light.webp" alt="NSGo Launcher: the place to start with NSGo" width="100%">
+  </picture>
+</p>
 
 <p align="center">
   <strong>English</strong> |
