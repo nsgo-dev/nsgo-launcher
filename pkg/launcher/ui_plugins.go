@@ -695,7 +695,7 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 	// Collapsible index sources manager drawer
 	if ms.SourcesOpen {
 		srcRows := make([]core.Node, 0, len(ms.Sources)+2)
-		for i, s := range ms.Sources {
+		for _, s := range ms.Sources {
 			src := s
 			dot := colLive
 			statTxt := fmt.Sprintf("%d %s · %d %s", src.PackCount, l.tr("资产包", "packs"), src.PluginCount, l.tr("Go 插件", "plugins"))
@@ -726,12 +726,12 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 				if rawKey == "" {
 					rawKey = src.Location
 				}
-				rowKids = append(rowKids, ghostBtn(fmt.Sprintf("market-src-rm-%d", i), l.tr("移除", "Remove"), colDangerText, 28, func() {
+				rowKids = append(rowKids, ghostBtn("market-src-rm-"+rawKey, l.tr("移除", "Remove"), colDangerText, 28, func() {
 					l.RemoveMarketplaceSource(rawKey)
 				}))
 			}
 			srcRows = append(srcRows, core.View{
-				TestID: fmt.Sprintf("market-src-%d", i),
+				TestID: "market-src-" + src.Location,
 				Style: core.Style{
 					Direction:   core.Row,
 					AlignItems:  core.AlignCenter,

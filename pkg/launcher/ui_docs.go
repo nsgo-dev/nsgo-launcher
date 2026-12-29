@@ -1,6 +1,8 @@
 package launcher
 
 import (
+	"strings"
+
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -275,7 +277,8 @@ func docCodeBlock(testID, label, code, copyLabel string, onCopy func()) core.Nod
 				},
 			},
 			core.Text{
-				Content: code,
+				// NSGo draws a tab eight spaces wide; onCopy keeps the tabs.
+				Content: strings.ReplaceAll(code, "\t", "    "),
 				Style:   core.Style{Padding: core.Symmetric(14, 16), FontFamily: monoFont, FontSize: 13, LineHeight: 22, Color: colBody},
 			},
 		},
