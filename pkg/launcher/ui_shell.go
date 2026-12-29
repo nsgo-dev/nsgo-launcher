@@ -427,6 +427,7 @@ func sidebarView(l *Launcher) core.Node {
 		Children: []core.Node{
 			secondaryBtn("nav-new-project", newBtnLabel, lucide.Plus, 36, newBtnAction),
 			ui.ScrollView{
+				TestID:       "launcher-nav-" + string(l.Mode()),
 				EdgeColor:    func() core.Color { return colSidebar },
 				Style:        core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
 				ContentStyle: core.Style{Gap: 14},
