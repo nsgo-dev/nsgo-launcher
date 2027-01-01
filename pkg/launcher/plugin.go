@@ -1561,14 +1561,12 @@ func DefaultBuiltinPlugins() []Plugin {
 
 // The English names and descriptions of the catalog plugins, shared by each catalog entry and the plugin it installs.
 const (
-	itchButlerNameEN             = "itch.io Butler Publisher"
-	itchButlerDescriptionEN      = "Pushes Web, Windows and macOS builds to itch.io channels with butler in one step."
-	arcadeTemplatesNameEN        = "Arcade Template Pack"
-	arcadeTemplatesDescriptionEN = "Adds pinball (pinball2d) and brick-breaker (breakout2d) starter templates to the template catalog and the new-project wizard."
-	kilnBlenderNameEN            = "Kiln ↔ Blender Bridge"
-	kilnBlenderDescriptionEN     = "Exports Blender .blend assets via tools/blender/export_glb.py into resources/ and runs game check."
-	perfProfilerNameEN           = "Size & Frame Rate Profiler"
-	perfProfilerDescriptionEN    = "Adds the game size budget check and a 60 fps frame-time monitor to the command palette and the status bar."
+	itchButlerNameEN          = "itch.io Butler Publisher"
+	itchButlerDescriptionEN   = "Pushes Web, Windows and macOS builds to itch.io channels with butler in one step."
+	kilnBlenderNameEN         = "Kiln ↔ Blender Bridge"
+	kilnBlenderDescriptionEN  = "Exports Blender .blend assets via tools/blender/export_glb.py into resources/ and runs game check."
+	perfProfilerNameEN        = "Size & Frame Rate Profiler"
+	perfProfilerDescriptionEN = "Adds the game size budget check and a 60 fps frame-time monitor to the command palette and the status bar."
 )
 
 func defaultCatalogPlugins() []CatalogPlugin {
@@ -1622,56 +1620,6 @@ func defaultCatalogPlugins() []CatalogPlugin {
 								ch := l.PluginSetting("itch-butler", "channel")
 								l.RunPluginCommand("itch-butler", proj.Path, "butler", []string{"push", "dist", proj.Repo + ":" + ch}, proj.Name+" → itch.io")
 							},
-						},
-					},
-				}
-			},
-		},
-		{
-			ID:            "arcade-templates",
-			Name:          "街机模板扩展包",
-			NameEN:        arcadeTemplatesNameEN,
-			Description:   "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
-			DescriptionEN: arcadeTemplatesDescriptionEN,
-			Version:       "1.0.1",
-			Author:        "nsgo-community",
-			Category:      "模板",
-			CategoryEN:    "Templates",
-			Permissions:   []PluginPermission{PermProjectsWrite},
-			build: func() Plugin {
-				return Plugin{
-					ID:            "arcade-templates",
-					Name:          "街机模板扩展包",
-					NameEN:        arcadeTemplatesNameEN,
-					Description:   "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
-					DescriptionEN: arcadeTemplatesDescriptionEN,
-					Version:       "1.0.1",
-					Author:        "nsgo-community",
-					API:           PluginAPIVersion,
-					Source:        PluginSourceCatalog,
-					Permissions:   []PluginPermission{PermProjectsWrite},
-					Templates: []Template{
-						{
-							ID:          "pinball2d",
-							Name:        "物理弹珠台",
-							TitleEN:     "Pinball 2D",
-							Category:    "2d",
-							Tags:        "2D · 插件",
-							TagsEN:      "2D · Plugin",
-							Reference:   "Neon Flipper",
-							Description: "带左右挡板、弹射器、计分倍率与碰撞音效的 2D 刚体弹珠台模板。",
-							SummaryEN:   "2D rigid-body pinball table with flippers, bumpers, combo multipliers, and audio.",
-						},
-						{
-							ID:          "breakout2d",
-							Name:        "街机打砖块",
-							TitleEN:     "Breakout 2D",
-							Category:    "2d",
-							Tags:        "2D · 插件",
-							TagsEN:      "2D · Plugin",
-							Reference:   "Prism Wall",
-							Description: "多关卡砖块矩阵、道具掉落与粒子击碎效果的经典街机模板。",
-							SummaryEN:   "Classic brick-breaker starter with YAML brick layouts, power-ups, and particle bursts.",
 						},
 					},
 				}

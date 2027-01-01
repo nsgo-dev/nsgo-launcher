@@ -1044,6 +1044,10 @@ func newProjectModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	}
 
 	cmdPreview := l.NewProjectCommand()
+	copyIcon, copyColor := lucide.Copy, colMuted
+	if l.CopiedTarget() == cmdPreview {
+		copyIcon, copyColor = lucide.Check, colLive
+	}
 	createLabel := l.tr("创建项目", "Create Project")
 	if l.CreatingProject() {
 		createLabel = l.tr("创建中…", "Creating…")
@@ -1203,9 +1207,25 @@ func newProjectModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 					BorderColor:    colCardBorder,
 				},
 				Children: []core.Node{
-					core.Text{TestID: "np-cmd-preview", Content: cmdPreview, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
 					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 10},
+						TestID: "np-copy-cmd",
+						Style: core.Style{
+							Direction:  core.Row,
+							AlignItems: core.AlignCenter,
+							FlexGrow:   1,
+							FlexShrink: core.Shrink(1),
+							MinWidth:   core.Pt(0),
+							Gap:        8,
+							Cursor:     core.CursorPointer,
+						},
+						OnPress: func(core.PressEvent) { l.CopySnippet(cmdPreview, cmdPreview) },
+						Children: []core.Node{
+							core.Text{TestID: "np-cmd-preview", Content: cmdPreview, Style: core.Style{FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+							core.Icon{SVG: copyIcon(), Style: core.Style{Width: core.Pt(14), Height: core.Pt(14), FlexShrink: core.Shrink(0), Color: copyColor}},
+						},
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, FlexShrink: core.Shrink(0), Gap: 10},
 						Children: []core.Node{
 							outlineBtn("np-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 36, func() { l.CloseNewProject() }),
 							primaryBtn("np-create-btn", createLabel, nil, 36, func() { _ = l.CreateProject() }),

@@ -285,17 +285,25 @@ func TestPluginLocalDiscoveryCatalogAndProjectPlugins(t *testing.T) {
 		t.Fatal("expected custom-deploy.deploy project action after enabling")
 	}
 
-	// Install catalog template pack plugin and verify extra templates appear.
+	// A plugin adds its templates while it is installed.
 	beforeTpl := len(l.AllTemplates())
-	if _, err := l.InstallCatalogPlugin("arcade-templates"); err != nil {
-		t.Fatalf("InstallCatalogPlugin: %v", err)
+	pack := launcher.Plugin{ID: "team-templates", Name: "Team Templates", Version: "1.0.0", API: launcher.PluginAPIVersion, DefaultEnabled: true, Templates: []launcher.Template{{ID: "team-app", Kind: launcher.ProjectKindApp, InitTemplate: "example.com/team#app"}, {ID: "team-game"}}}
+	if err := l.RegisterPlugin(pack); err != nil {
+		t.Fatalf("RegisterPlugin: %v", err)
 	}
 	if len(l.AllTemplates()) != beforeTpl+2 {
-		t.Fatalf("expected +2 templates from arcade-templates, before=%d after=%d", beforeTpl, len(l.AllTemplates()))
+		t.Fatalf("expected +2 templates from team-templates, before=%d after=%d", beforeTpl, len(l.AllTemplates()))
+	}
+
+	l.OpenNewProject("team-app")
+	l.SetNewProjectKind(launcher.ProjectKindApp)
+	l.SetNewProjectTemplate("team-app")
+	if cmd := l.NewProjectCommand(); !strings.Contains(cmd, "-template example.com/team#app ") {
+		t.Fatalf("NewProjectCommand = %q, want the plugin's template", cmd)
 	}
 
 	// Uninstalling removes the templates cleanly.
-	if err := l.UninstallPlugin("arcade-templates"); err != nil {
+	if err := l.UninstallPlugin("team-templates"); err != nil {
 		t.Fatalf("UninstallPlugin: %v", err)
 	}
 	if len(l.AllTemplates()) != beforeTpl {

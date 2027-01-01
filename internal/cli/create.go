@@ -1,13 +1,17 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 
 	"github.com/nsgo-dev/nsgo-launcher/internal/gotoolchain"
 	"github.com/nsgo-dev/nsgo-launcher/internal/toolexec"
@@ -22,7 +26,7 @@ func runCommand(cmd *exec.Cmd) (string, error) {
 	return string(out), err
 }
 
-// projectHooks returns the hooks that create projects on disk: a game with `game new`, which owns the game templates, and an NSGo App from the files scaffoldApp writes.
+// projectHooks returns the hooks that create projects on disk: a game with `game new`, which owns the game templates, and an NSGo App with `nsgo init`, which owns the app templates.
 func projectHooks(gameBin string, run runner) launcher.Hooks {
 	return launcher.Hooks{
 		DetectGo: detectGo,
@@ -33,7 +37,7 @@ func projectHooks(gameBin string, run runner) launcher.Hooks {
 			}
 			dir := filepath.Join(parent, req.Name)
 			if req.Kind == launcher.ProjectKindApp {
-				err = scaffoldApp(dir, req)
+				err = createApp(parent, dir, req, run)
 			} else {
 				err = createGame(gameBin, parent, dir, req, run)
 			}
@@ -47,7 +51,7 @@ func projectHooks(gameBin string, run runner) launcher.Hooks {
 			}
 			return dir, nil
 		},
-		// A new app's modules are resolved after the launcher has registered it, because `go mod tidy` needs the network and its failure must leave the app in place.
+		// Tidying resolves a local engine's modules and repeats a tidy `nsgo init` failed at. It runs after the launcher has registered the app, because its failure must leave the app in place.
 		PrepareProject: func(dir string, req launcher.CreateProjectRequest, logf func(launcher.LogLevel, string)) error {
 			if req.Kind != launcher.ProjectKindApp {
 				return nil
@@ -87,29 +91,12 @@ func createGame(gameBin, parent, dir string, req launcher.CreateProjectRequest, 
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return fmt.Errorf("create the project's folder: %w", err)
 	}
-	template := req.TemplateID
-	if !isGameTemplate(template) {
-		template = "starter"
-	}
-	cmd := launcher.GameCommand(gameBin, parent, "new", "-name", req.Name, "-template", template, dir)
+	cmd := launcher.GameCommand(gameBin, parent, "new", "-name", req.Name, "-template", req.TemplateID, dir)
 	cmd.Dir = parent
-	out, err := run(cmd)
-	if err != nil {
-		if out = strings.TrimSpace(out); out != "" {
-			return fmt.Errorf("game new: %w: %s", err, out)
-		}
-		return fmt.Errorf("game new: %w", err)
+	if out, err := run(cmd); err != nil {
+		return toolError("game new", err, out)
 	}
 	return nil
-}
-
-func isGameTemplate(id string) bool {
-	for _, t := range launcher.DefaultTemplates() {
-		if t.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 func expandHome(path string) string {
@@ -121,104 +108,115 @@ func expandHome(path string) string {
 	return path
 }
 
-// scaffoldApp writes a one-window NSGo App for req into dir.
-func scaffoldApp(dir string, req launcher.CreateProjectRequest) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("create app dir: %w", err)
+// initName matches the app names `nsgo init` accepts; the launcher also allows others, such as Chinese ones.
+var initName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 _-]*$`)
+
+// createApp writes the app req describes into dir with `nsgo init` of the selected engine, so the template matches the NSGo it requires, and then applies the request's own settings.
+func createApp(parent, dir string, req launcher.CreateProjectRequest, run runner) error {
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("create the project's folder: %w", err)
 	}
-	slug := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(req.Name), " ", "-"))
-	if slug == "" {
-		slug = "myapp"
+	// Only a release can be run by version: a local engine's label (`main@abc1234`) is not one, so its app starts from the newest release and is pointed at the checkout below.
+	version := "latest"
+	if req.EnginePath == "" && semver.IsValid(req.Engine) {
+		version = req.Engine
 	}
-	appID := strings.TrimSpace(req.AppID)
-	if appID == "" {
-		appID = "dev.example." + strings.ReplaceAll(slug, "-", "")
+	name := req.Name
+	if !initName.MatchString(name) {
+		name = "myapp"
 	}
-	// A local engine's label (`main@abc1234`) is not a module version: require the newest released one and point it at the checkout with a replace directive.
-	eng := strings.TrimSpace(req.Engine)
-	if eng == "" || !strings.HasPrefix(eng, "v") {
-		eng = "v0.5.0"
+	slug := strings.ToLower(strings.ReplaceAll(name, " ", "-"))
+	template := cmp.Or(req.InitTemplate, "go")
+	init := toolexec.Command("go", "run", "github.com/nsgo-dev/nsgo/cmd/nsgo@"+version, "init", "-name", name, "-module", "example.com/"+slug, "-template", template, dir)
+	init.Dir = parent
+	// init reports a failed `go mod tidy` after it has written the whole app; PrepareProject runs tidy again and logs why it fails.
+	if out, err := run(init); err != nil && !strings.Contains(out, "wrote the app") {
+		return toolError("nsgo init", err, out)
 	}
-	replace := ""
-	if p := strings.TrimSpace(req.EnginePath); p != "" {
-		abs, err := filepath.Abs(expandHome(p))
-		if err != nil {
-			return fmt.Errorf("engine path %s: %w", req.EnginePath, err)
+	if err := configureApp(filepath.Join(dir, "nsgo.yaml"), name, req); err != nil {
+		return err
+	}
+	if req.EnginePath == "" {
+		return nil
+	}
+	return replaceEngine(filepath.Join(dir, "go.mod"), req.EnginePath)
+}
+
+// toolError reports that tool failed with err and what it printed, without the modules Go downloaded first, which would hide the reason in a one-line message.
+func toolError(tool string, err error, out string) error {
+	var lines []string
+	for line := range strings.Lines(out) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "go: downloading ") {
+			lines = append(lines, line)
 		}
-		replace = fmt.Sprintf("\nreplace github.com/nsgo-dev/nsgo => %s\n", modfile.AutoQuote(filepath.ToSlash(abs)))
 	}
-	var targetCodes []string
-	for _, t := range req.Targets {
-		switch t {
-		case launcher.TargetMacOS:
-			targetCodes = append(targetCodes, "macos_arm64")
-		case launcher.TargetWindows:
-			targetCodes = append(targetCodes, "windows_x64")
-		case launcher.TargetLinux:
-			targetCodes = append(targetCodes, "linux_x64")
-		case launcher.TargetWeb:
-			targetCodes = append(targetCodes, "web")
-		case launcher.TargetAndroid:
-			targetCodes = append(targetCodes, "android_arm64")
-		case launcher.TargetIOS:
-			targetCodes = append(targetCodes, "ios_simulator")
-		}
+	if len(lines) == 0 {
+		return fmt.Errorf("%s: %w", tool, err)
 	}
-	if len(targetCodes) == 0 {
-		targetCodes = []string{"macos_arm64", "windows_x64", "web"}
-	}
-	nsgoYAML := fmt.Sprintf(`name: %s
-id: %s
-version: 0.1.0
+	return fmt.Errorf("%s: %w: %s", tool, err, strings.Join(lines, "\n"))
+}
 
-dev:
-  target: native
-  hot_reload: true
-
-build:
-  output: dist
-  open: false
-  targets: [%s]
-`, req.Name, appID, strings.Join(targetCodes, ", "))
-
-	goMod := fmt.Sprintf(`module example.com/%s
-
-go 1.27
-
-require github.com/nsgo-dev/nsgo %s
-
-tool github.com/nsgo-dev/nsgo/cmd/nsgo
-%s`, slug, eng, replace)
-
-	mainGo := fmt.Sprintf(`package main
-
-import (
-	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/core"
+var (
+	yamlName    = regexp.MustCompile(`(?m)^name:.*$`)
+	yamlID      = regexp.MustCompile(`(?m)^id:.*$`)
+	yamlTargets = regexp.MustCompile(`(?m)^  targets: \[.*\]$`)
 )
 
-func main() {
-	nsgo.Run(func(cx *core.Scope) core.Node {
-		return core.View{
-			Style: core.Style{
-				Width:          core.Pct(100),
-				Height:         core.Pct(100),
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifyCenter,
-			},
-			Children: []core.Node{
-				core.Text{Content: %q},
-			},
-		}
-	})
+// configureApp puts req's name, ID and build targets into the nsgo.yaml at path, which `nsgo init` wrote for an app named written. It edits lines to keep the template's comments.
+func configureApp(path, written string, req launcher.CreateProjectRequest) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if req.Name != written {
+		data = yamlName.ReplaceAllLiteral(data, []byte("name: "+strconv.Quote(req.Name)))
+	}
+	if id := strings.TrimSpace(req.AppID); id != "" {
+		data = yamlID.ReplaceAllLiteral(data, []byte("id: "+strconv.Quote(id)))
+	}
+	if codes := targetCodes(req.Targets); len(codes) > 0 {
+		data = yamlTargets.ReplaceAllLiteral(data, []byte("  targets: ["+strings.Join(codes, ", ")+"]"))
+	}
+	return os.WriteFile(path, data, 0o644)
 }
-`, req.Name)
 
-	if err := os.WriteFile(filepath.Join(dir, "nsgo.yaml"), []byte(nsgoYAML), 0o644); err != nil {
+func targetCodes(targets []launcher.TargetPlatform) []string {
+	codes := map[launcher.TargetPlatform]string{
+		launcher.TargetMacOS:   "macos_arm64",
+		launcher.TargetWindows: "windows_x64",
+		launcher.TargetLinux:   "linux_x64",
+		launcher.TargetWeb:     "web",
+		launcher.TargetAndroid: "android_arm64",
+		launcher.TargetIOS:     "ios_simulator",
+	}
+	var out []string
+	for _, t := range targets {
+		if code := codes[t]; code != "" {
+			out = append(out, code)
+		}
+	}
+	return out
+}
+
+// replaceEngine points the go.mod at path at the NSGo checkout in engineDir.
+func replaceEngine(path, engineDir string) error {
+	abs, err := filepath.Abs(expandHome(strings.TrimSpace(engineDir)))
+	if err != nil {
+		return fmt.Errorf("engine path %s: %w", engineDir, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o644); err != nil {
+	mod, err := modfile.Parse(path, data, nil)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o644)
+	if err := mod.AddReplace("github.com/nsgo-dev/nsgo", "", filepath.ToSlash(abs), ""); err != nil {
+		return err
+	}
+	if data, err = mod.Format(); err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }

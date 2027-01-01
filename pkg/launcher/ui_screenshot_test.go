@@ -1,6 +1,7 @@
 package launcher_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -270,6 +271,15 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 		t.Fatal("expected Bundle ID input when switching New modal to NSGo App")
 	}
 	saveShot(t, app, "20-new-nsgo-app")
+	// The longest command must leave the footer's buttons inside the dialog and copy whole.
+	app.Press("id:np-tpl-nsgo-tsx")
+	app.Settle()
+	saveShot(t, app, "20-new-nsgo-app-long-command")
+	app.Press("id:np-copy-cmd")
+	app.Settle()
+	if want := l.NewProjectCommand(); copiedText != want || !strings.Contains(want, "nsgo-tsx#tsx") {
+		t.Fatalf("copied command = %q, want %q", copiedText, want)
+	}
 	app.Press("id:np-cancel-btn")
 	app.Settle()
 
