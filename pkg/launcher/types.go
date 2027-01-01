@@ -554,7 +554,10 @@ type CreateProjectRequest struct {
 	AppID      string
 	ParentDir  string
 	TemplateID string
-	Engine     string
+	// InitTemplate is the template's `nsgo init -template` argument, for an NSGo App.
+	InitTemplate string
+	// Engine is the NSGo version to require, or "" for the newest release when none is installed.
+	Engine string
 	// EnginePath is the local NSGo checkout directory when Engine names a local engine, or "".
 	EnginePath string
 	Targets    []TargetPlatform

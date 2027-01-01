@@ -19,7 +19,7 @@ NSGo Launcher is one desktop program: an importable package holds the state, the
 ## Boundaries
 
 - The launcher depends on `nsgo-game`, never the reverse, so it can serve every NSGo project. It imports only that module's public packages, and reaches everything else, such as templates, the editor and releases, through the `game` CLI.
-- `game new` owns the game templates. The catalog here adds only their presentation; a test keeps its list equal to the one in the required `nsgo-game` version.
+- `game new` owns the game templates and `nsgo init` the app templates. The catalog here adds only their presentation; a test keeps the game list equal to the one in the required `nsgo-game` version.
 - `Launcher` owns all state behind one lock, and views only read snapshots and call its methods. Processes, network and files outside its own configuration go through `Hooks`, so tests and embedders can replace them.
 - Hooks that may take long run off the UI thread when `AsyncHooks` is set; tests leave it off to stay deterministic.
 - The launcher draws its own title bar, and the system keeps the window controls. Whatever sits at the window's top edge must stay clear of the area `desktop.TitleBar` reports.
@@ -27,7 +27,7 @@ NSGo Launcher is one desktop program: an importable package holds the state, the
 
 ## Core flows
 
-**Creating a project.** The dialog's request goes to the `CreateProject` hook. A game is written by `game new`, an app by `internal/cli`. The project joins the workspace only once it is on disk, and an app's `go mod tidy` then runs as a separate step whose failure keeps the app.
+**Creating a project.** The dialog's request goes to the `CreateProject` hook. A game is written by `game new`, an app by `nsgo init` of the selected engine, so its template matches the NSGo it requires; `internal/cli` then applies the dialog's settings. A template that cannot be written is an error, never replaced by another. The project joins the workspace only once it is on disk, and an app's `go mod tidy` then runs as a separate step whose failure keeps the app.
 
 **Finding the `game` CLI.** A project's own pinned tool wins over one on `PATH`, so a project is never edited or released with another version than it declares; `go run` is the last resort because it compiles first.
 

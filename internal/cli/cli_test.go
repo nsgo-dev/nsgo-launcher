@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/mod/modfile"
-
 	"github.com/nsgo-dev/nsgo-launcher/pkg/launcher"
 )
 
@@ -144,65 +142,107 @@ func TestCreateGameFailureShowsToolOutputInLog(t *testing.T) {
 	}
 }
 
-// TestCreateAppKeepsAppWhenTidyFails checks that an app is scaffolded and stays in the workspace when `go mod tidy` fails, as it does offline.
-func TestCreateAppKeepsAppWhenTidyFails(t *testing.T) {
-	var calls []string
-	l := newLauncher(t, "", func(cmd *exec.Cmd) (string, error) {
-		calls = append(calls, strings.Join(cmd.Args, " "))
-		return "dial tcp: lookup proxy.golang.org: no such host", errors.New("exit status 1")
-	})
-	parent := t.TempDir()
-	l.OpenNewApp("nsgo-desktop")
-	l.SetNewProjectName("offline-app")
-	l.SetNewProjectPath(parent)
-	l.ToggleNewProjectGit()
-	if err := l.CreateProject(); err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []string{"nsgo.yaml", "go.mod", "main.go"} {
-		if _, err := os.Stat(filepath.Join(parent, "offline-app", f)); err != nil {
-			t.Error(err)
+// fakeInit stands in for `nsgo init`: it writes the files the launcher edits and records every command.
+func fakeInit(calls *[][]string, out string, err error) runner {
+	return func(cmd *exec.Cmd) (string, error) {
+		*calls = append(*calls, append([]string{cmd.Dir}, cmd.Args...))
+		if !slices.Contains(cmd.Args, "init") || cmd.Args[0] != "go" {
+			return out, err
 		}
-	}
-	if !slices.Equal(calls, []string{"go mod tidy"}) {
-		t.Errorf("commands = %q, want go mod tidy alone", calls)
-	}
-	if !slices.ContainsFunc(l.Projects(), func(p launcher.Project) bool { return p.Name == "offline-app" }) {
-		t.Error("the app is not in the workspace")
+		dir := cmd.Args[len(cmd.Args)-1]
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		yaml := "name: app\nid: dev.nsgo.app\n\nbuild:\n  # Kept.\n  targets: [macos_arm64, web]\n"
+		if err := os.WriteFile(filepath.Join(dir, "nsgo.yaml"), []byte(yaml), 0o644); err != nil {
+			return "", err
+		}
+		mod := "module example.com/app\n\ngo 1.27\n\nrequire github.com/nsgo-dev/nsgo v0.8.0\n"
+		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0o644); err != nil {
+			return "", err
+		}
+		return out, err
 	}
 }
 
-// TestScaffoldAppEngineRequire checks the go.mod engine line for a released, a local and an empty engine selection.
-func TestScaffoldAppEngineRequire(t *testing.T) {
+func TestCreateAppRunsNSGoInit(t *testing.T) {
 	local := t.TempDir()
 	for _, tc := range []struct {
-		name, engine, path string
-		want               []string
-		absent             string
+		name          string
+		req           launcher.CreateProjectRequest
+		tool, initArg string
+		yaml          string
+		replaced      bool
 	}{
-		{name: "semver", engine: "v0.6.1", want: []string{"require github.com/nsgo-dev/nsgo v0.6.1"}, absent: "replace"},
-		{name: "empty", want: []string{"require github.com/nsgo-dev/nsgo v0.5.0"}, absent: "replace"},
-		{name: "local", engine: "main@abc1234", path: local, want: []string{"require github.com/nsgo-dev/nsgo v0.5.0", "replace github.com/nsgo-dev/nsgo => " + filepath.ToSlash(local)}},
+		{
+			name: "release",
+			req:  launcher.CreateProjectRequest{Name: "Studio-App", AppID: "dev.acme.studio", InitTemplate: "desktop", Engine: "v0.7.0", Targets: []launcher.TargetPlatform{launcher.TargetLinux, launcher.TargetIOS}},
+			tool: "nsgo@v0.7.0", initArg: "-name Studio-App -module example.com/studio-app -template desktop",
+			yaml: "name: app\nid: \"dev.acme.studio\"\n\nbuild:\n  # Kept.\n  targets: [linux_x64, ios_simulator]\n",
+		},
+		{
+			name: "no engine, name init refuses",
+			req:  launcher.CreateProjectRequest{Name: "笔记"},
+			tool: "nsgo@latest", initArg: "-name myapp -module example.com/myapp -template go",
+			yaml: "name: \"笔记\"\nid: dev.nsgo.app\n\nbuild:\n  # Kept.\n  targets: [macos_arm64, web]\n",
+		},
+		{
+			name: "local engine",
+			req:  launcher.CreateProjectRequest{Name: "app", InitTemplate: "tabs", Engine: "main@abc1234", EnginePath: local},
+			tool: "nsgo@latest", initArg: "-name app -module example.com/app -template tabs",
+			yaml:     "name: app\nid: dev.nsgo.app\n\nbuild:\n  # Kept.\n  targets: [macos_arm64, web]\n",
+			replaced: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "app")
-			if err := scaffoldApp(dir, launcher.CreateProjectRequest{Kind: launcher.ProjectKindApp, Name: "app", Engine: tc.engine, EnginePath: tc.path}); err != nil {
-				t.Fatal(err)
-			}
-			data, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+			var calls [][]string
+			tc.req.Kind, tc.req.ParentDir = launcher.ProjectKindApp, t.TempDir()
+			dir, err := projectHooks("", fakeInit(&calls, "", nil)).CreateProject(tc.req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if mf, err := modfile.Parse("go.mod", data, nil); err != nil || mf.Module == nil {
-				t.Fatalf("go.mod does not parse (%v):\n%s", err, data)
+			want := tc.req.ParentDir + " go run github.com/nsgo-dev/nsgo/cmd/" + tc.tool + " init " + tc.initArg + " " + dir
+			if len(calls) != 1 || strings.Join(calls[0], " ") != want {
+				t.Errorf("commands = %q, want %q", calls, want)
 			}
-			for _, w := range tc.want {
-				if !strings.Contains(string(data), w) {
-					t.Errorf("go.mod is missing %q:\n%s", w, data)
-				}
+			if got, err := os.ReadFile(filepath.Join(dir, "nsgo.yaml")); err != nil || string(got) != tc.yaml {
+				t.Errorf("nsgo.yaml = %q (%v), want %q", got, err, tc.yaml)
 			}
-			if tc.absent != "" && strings.Contains(string(data), tc.absent) {
-				t.Errorf("go.mod has an unexpected %q:\n%s", tc.absent, data)
+			mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(mod), "replace github.com/nsgo-dev/nsgo => "+filepath.ToSlash(local)); got != tc.replaced {
+				t.Errorf("go.mod replaces the engine: %v, want %v:\n%s", got, tc.replaced, mod)
+			}
+		})
+	}
+}
+
+// TestCreateAppFailures checks that an app whose template could not be written is not added to the workspace, and that one written in full stays when only its `go mod tidy` failed.
+func TestCreateAppFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, out string
+		kept      bool
+	}{
+		{name: "no template", out: "go: downloading x\nerror init: no template"},
+		{name: "tidy", out: "error init: wrote the app, but go mod tidy failed", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls [][]string
+			l := newLauncher(t, "", fakeInit(&calls, tc.out, errors.New("exit status 1")))
+			l.OpenNewApp("nsgo-desktop")
+			l.SetNewProjectName("some-app")
+			l.SetNewProjectPath(t.TempDir())
+			l.ToggleNewProjectGit()
+			if err := l.CreateProject(); (err == nil) != tc.kept {
+				t.Errorf("CreateProject = %v, want success %v", err, tc.kept)
+			}
+			if got := slices.ContainsFunc(l.Projects(), func(p launcher.Project) bool { return p.Name == "some-app" }); got != tc.kept {
+				t.Errorf("the app is in the workspace: %v, want %v", got, tc.kept)
+			}
+			if !tc.kept && !strings.Contains(l.Toast(), "no template") {
+				t.Errorf("toast = %q, want the reason", l.Toast())
 			}
 		})
 	}

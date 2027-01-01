@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"golang.org/x/mod/semver"
 )
 
 var (
@@ -2279,21 +2281,13 @@ func (l *Launcher) SetNewProjectAppID(id string) {
 	l.notify(subs)
 }
 
-// NewProjectCommand returns the preview CLI command shown at the bottom of the New Project modal.
+// NewProjectCommand returns the command shown at the bottom of the New Project modal, which creates a project from the same template in a terminal.
 func (l *Launcher) NewProjectCommand() string {
 	l.mu.Lock()
 	kind := l.npKind.Effective()
 	name := strings.TrimSpace(l.npName)
-	tplID := l.npTemplate
-	initTpl := "go"
-	for _, at := range l.appTemplates {
-		if at.ID == tplID {
-			if at.InitTemplate != "" {
-				initTpl = at.InitTemplate
-			}
-			break
-		}
-	}
+	tpl := l.newProjectTemplateLocked()
+	version, enginePath := l.newProjectEngineLocked()
 	l.mu.Unlock()
 	if name == "" {
 		if kind == ProjectKindApp {
@@ -2302,10 +2296,46 @@ func (l *Launcher) NewProjectCommand() string {
 			name = "mygame"
 		}
 	}
-	if kind == ProjectKindApp {
-		return fmt.Sprintf("go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template %s %s", initTpl, name)
+	if strings.Contains(name, " ") {
+		name = `"` + name + `"`
 	}
-	return fmt.Sprintf("go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new %s -template %s", name, tplID)
+	if kind == ProjectKindApp {
+		if enginePath != "" || !semver.IsValid(version) {
+			version = "latest"
+		}
+		return fmt.Sprintf("go run github.com/nsgo-dev/nsgo/cmd/nsgo@%s init -template %s %s", version, cmp.Or(tpl.InitTemplate, "go"), name)
+	}
+	return fmt.Sprintf("go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new %s -template %s", name, tpl.ID)
+}
+
+// newProjectTemplateLocked returns the template selected in the New Project modal, built in or from an enabled plugin, or the default game template when it is gone.
+func (l *Launcher) newProjectTemplateLocked() Template {
+	all := slices.Concat(l.templates, l.appTemplates)
+	for _, id := range l.pluginOrder {
+		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
+			all = append(all, slot.plugin.Templates...)
+		}
+	}
+	for _, t := range all {
+		if t.ID == l.npTemplate {
+			return t
+		}
+	}
+	return l.templates[0]
+}
+
+// newProjectEngineLocked returns the engine version a new project uses and, for a local engine, its checkout. Both are empty when nothing is selected and no engine is installed.
+func (l *Launcher) newProjectEngineLocked() (version, path string) {
+	version = l.npEngine
+	if version == "" && len(l.engines) > 0 {
+		version = l.defaultEngineVersionLocked()
+	}
+	for _, e := range l.engines {
+		if e.Version == version && e.IsLocal {
+			return version, strings.TrimSpace(e.Path)
+		}
+	}
+	return version, ""
 }
 
 // CloseNewProject closes the New Project modal.
@@ -2428,23 +2458,9 @@ func (l *Launcher) CreateProject() error {
 		}
 	}
 	kind := l.npKind.Effective()
-	tpl := l.templates[0]
-	allTpls := make([]Template, 0, len(l.templates)+len(l.appTemplates))
-	allTpls = append(allTpls, l.templates...)
-	allTpls = append(allTpls, l.appTemplates...)
-	for _, id := range l.pluginOrder {
-		if slot := l.pluginsByID[id]; slot != nil && slot.enabled {
-			allTpls = append(allTpls, slot.plugin.Templates...)
-		}
-	}
-	for _, t := range allTpls {
-		if t.ID == l.npTemplate {
-			tpl = t
-			if t.Kind == ProjectKindApp {
-				kind = ProjectKindApp
-			}
-			break
-		}
+	tpl := l.newProjectTemplateLocked()
+	if tpl.Kind == ProjectKindApp {
+		kind = ProjectKindApp
 	}
 	var tgts []TargetBuildState
 	var reqTargets []TargetPlatform
@@ -2458,10 +2474,7 @@ func (l *Launcher) CreateProject() error {
 		tgts = []TargetBuildState{{Target: TargetWeb, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}}
 		reqTargets = []TargetPlatform{TargetWeb}
 	}
-	eng := l.npEngine
-	if eng == "" {
-		eng = l.defaultEngineVersionLocked()
-	}
+	eng, enginePath := l.newProjectEngineLocked()
 	parentDir := strings.TrimRight(strings.TrimSpace(l.npPath), `/\`)
 	if parentDir == "" {
 		parentDir = "~/code"
@@ -2471,24 +2484,18 @@ func (l *Launcher) CreateProject() error {
 		slug := strings.ToLower(strings.ReplaceAll(name, " ", ""))
 		appID = "dev.example." + slug
 	}
-	enginePath := ""
-	for _, e := range l.engines {
-		if e.Version == eng && e.IsLocal && strings.TrimSpace(e.Path) != "" {
-			enginePath = e.Path
-			break
-		}
-	}
 	projPath := parentDir + "/" + name
 	req := CreateProjectRequest{
-		Kind:       kind,
-		Name:       name,
-		AppID:      appID,
-		ParentDir:  parentDir,
-		TemplateID: tpl.ID,
-		Engine:     eng,
-		EnginePath: enginePath,
-		Targets:    reqTargets,
-		InitGit:    l.npGit,
+		Kind:         kind,
+		Name:         name,
+		AppID:        appID,
+		ParentDir:    parentDir,
+		TemplateID:   tpl.ID,
+		InitTemplate: tpl.InitTemplate,
+		Engine:       eng,
+		EnginePath:   enginePath,
+		Targets:      reqTargets,
+		InitGit:      l.npGit,
 	}
 	createFn := l.hooks.CreateProject
 	if createFn == nil {
@@ -2531,10 +2538,10 @@ func (l *Launcher) CreatingProject() bool {
 	return l.npCreating
 }
 
-// reportCreateFailure shows the first line of err in a toast and, when err carries a tool's output, all of it in the build log.
+// reportCreateFailure shows the first line of err in a toast and all of it in the build log, which it opens when there is more to read.
 func (l *Launcher) reportCreateFailure(err error) {
 	summary, output, _ := strings.Cut(err.Error(), "\n")
-	for line := range strings.SplitSeq(output, "\n") {
+	for line := range strings.SplitSeq(err.Error(), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			l.AppendLog(LogError, line)
 		}
@@ -2550,7 +2557,16 @@ func (l *Launcher) reportCreateFailure(err error) {
 // registerCreatedProject adds the project req describes, at projPath, to the workspace and opens its Project Detail page. createdDir is the directory it was scaffolded in, or empty when nothing was written to disk.
 func (l *Launcher) registerCreatedProject(req CreateProjectRequest, tpl Template, tgts []TargetBuildState, projPath, createdDir string) {
 	name, kind, appID, eng := req.Name, req.Kind, req.AppID, req.Engine
+	// `game new` picks the engine its templates need, and without an installed engine an app gets the newest release.
+	if kind == ProjectKindGame || eng == "" {
+		if insp, err := InspectProjectDir(createdDir); err == nil {
+			eng = insp.EngineVer
+		}
+	}
 	l.mu.Lock()
+	if eng == "" {
+		eng = l.defaultEngineVersionLocked()
+	}
 	prepareFn := l.hooks.PrepareProject
 	id := fmt.Sprintf("np-%d", l.now().UnixNano())
 	accent := uint32(0x2563EB)

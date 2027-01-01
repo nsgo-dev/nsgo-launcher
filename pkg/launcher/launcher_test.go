@@ -477,13 +477,13 @@ func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
 	}
 	l.SetNewProjectName("studio-console")
 	l.SetNewProjectAppID("dev.nsgo.studioconsole")
-	if cmd := l.NewProjectCommand(); cmd != "go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template desktop studio-console" {
+	if cmd := l.NewProjectCommand(); cmd != "go run github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0 init -template desktop studio-console" {
 		t.Fatalf("unexpected NewProjectCommand: %q", cmd)
 	}
 	if err := l.CreateProject(); err != nil {
 		t.Fatalf("CreateProject(app): %v", err)
 	}
-	if createdReq.Kind != launcher.ProjectKindApp || createdReq.AppID != "dev.nsgo.studioconsole" {
+	if createdReq.Kind != launcher.ProjectKindApp || createdReq.AppID != "dev.nsgo.studioconsole" || createdReq.InitTemplate != "desktop" {
 		t.Fatalf("unexpected CreateProjectRequest: %+v", createdReq)
 	}
 
